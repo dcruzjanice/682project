@@ -1,0 +1,11 @@
+# Pinned so every machine runs the same versions. Python 3.11-3.13.
+# On Colab: pip install -r requirements.txt, then restart the runtime once.
+torch==2.15.0
+torchvision==0.29.2
+numpy==2.5.3
+pillow==13.0.0
+pyyaml==6.0.3
+torch-pruning==1.6.1
+onnx==1.23.2
+onnxruntime==1.29.0
+torchmetrics==1.9.0

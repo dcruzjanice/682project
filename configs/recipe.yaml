@@ -1,0 +1,38 @@
+# Shared training recipe. Final values from the team's "Shared recipe options" doc (Nov 28);
+# numbers in [brackets] are that doc's choice numbers.
+
+data:
+  root: data/raw             # CIFAR-100 (cifar-100-python/) and CIFAR-100-C/ live here; not in git
+  split_file: data/split_indices.json   # fixed 45k train / 5k val split (test = official 10k)
+  mean: [0.5071, 0.4865, 0.4409]
+  std:  [0.2673, 0.2564, 0.2762]
+  augment:                   # [7] crop + flip + Cutout
+    random_crop_padding: 4
+    horizontal_flip: true
+    cutout: 16               # one 16x16 square zeroed per image; 0 = off
+    trivial_augment: false   # "if time"
+  num_workers: 4
+
+optim:                       # [3] SGD Nesterov, [4] batch 128 / lr 0.1, [8] no label smoothing
+  momentum: 0.9
+  nesterov: true
+  weight_decay: 5.0e-4
+  batch_size: 128
+  label_smoothing: 0.0
+
+# Cosine to 0, stepped per iteration, after a linear warmup.
+from_scratch:                # [2] [5] used when training from scratch
+  lr: 0.1
+  epochs: 200
+  warmup_epochs: 1           # [5] says "1 to 5"
+fine_tune:                   # [6] used when starting from --init
+  lr: 0.01
+  epochs: 30
+  warmup_epochs: 0
+
+checkpoint:
+  use: last                  # [1] option 2: the model is the final epoch, no checkpoint selection
+  eval_every: 1              # val top-1 / NLL logged each epoch for monitoring
+
+amp: true                    # [9] CUDA only: bf16 where supported, else fp16. Eval always fp32.
+channels_last: true          # CUDA only
