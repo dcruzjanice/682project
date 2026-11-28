@@ -138,8 +138,22 @@ def main():
         assert len(open(f"{cut}/train_log.jsonl").read().splitlines()) == 2
         print(f"ok, resume matches an uninterrupted run (max weight difference {diff:.1e})")
 
-        print(f"\nSMOKE TEST PASSED: split, augmentation, M1/M2 training, run-folder outputs, fine-tune, resume "
-              f"(M1 {dense / 1e6:.2f}M params)")
+        # ---- run readers: timing plan and curve check on the runs above ----
+        from train import check_runs, plan_epochs
+        assert check_runs.rolling_min_before([3, 1, 2, 5, 4], 2) == [None, 3, 1, 1, 2]
+        sys.argv = ["plan_epochs.py", os.path.join(results, "full", "seed3"), m1, "--recipe", recipe]
+        plan_epochs.main()
+        plan = json.load(open(os.path.join(results, "full", "plan.json")))
+        assert plan["epochs"] in (100, 200) and plan["m1"]["model"] == "resnet50"
+        assert sum(len(q) for q in plan["queues"].values()) == 2
+        sys.argv = ["check_runs.py", m1, cut, "--recipe", recipe]
+        try:
+            check_runs.main()
+        except SystemExit as e:
+            assert e.code == 0, "check_runs flagged a healthy smoke run"
+
+        print(f"\nSMOKE TEST PASSED: split, augmentation, M1/M2 training, run-folder outputs, fine-tune, resume, "
+              f"timing plan, curve check (M1 {dense / 1e6:.2f}M params)")
     finally:
         shutil.rmtree(tmp)
 

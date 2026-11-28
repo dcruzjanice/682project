@@ -41,13 +41,20 @@ override it. From scratch uses the recipe's `from_scratch` block; with `--init` 
 from that checkpoint and uses `fine_tune`. `--epochs` and `--lr` overrides are recorded in
 `meta.json`.
 
-Time one epoch:
+Time M1 and M2 for two epochs (the first includes start-up), then let the script apply the
+200-vs-100 rule and print the run queue and commands:
 
 ```bash
-python -m train.train --config configs/M1_seed0.yaml --epochs 1 --out results/timing/M1
+python -m train.train --config configs/M1_seed0.yaml --epochs 2 --out results/timing/M1
+python -m train.train --config configs/M2_seed0.yaml --epochs 2 --out results/timing/M2
+python -m train.plan_epochs results/timing/M1 results/timing/M2      # --apply writes epochs to recipe.yaml
 ```
 
-The time is `train_time_s` in `results/timing/M1/train_log.jsonl`.
+Check runs while or after they train (progress, ETA, loss spikes, divergence, stalls):
+
+```bash
+python -m train.check_runs results/M1/seed0 results/M2/seed0
+```
 
 ### Saved Results
 
