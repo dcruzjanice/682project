@@ -2,7 +2,9 @@
 
     python -m tests.test_metrics
 """
+import csv
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -48,12 +50,27 @@ def main():
         for run in ("M1", "M2"):
             d = os.path.join(tmp, run, "seed0")
             os.makedirs(d)
+            with open(os.path.join(d, "meta.json"), "w") as f:
+                f.write("{}")
             for s, lab in labels.items():
                 np.save(os.path.join(d, f"{s}_labels.npy"), lab)
                 np.save(os.path.join(d, f"{s}_logits.npy"),
                         rng.normal(0, 0.5, (len(lab), 100)).astype(np.float32))
         subprocess.check_call([sys.executable, "-m", "eval.metrics", "--ids", "M1", "M2",
-                               "--results-dir", tmp])
+                               "--results-dir", tmp, "--bootstrap", "200"])
+        with open(os.path.join(tmp, "metrics", "metrics.csv")) as f:
+            for r in csv.DictReader(f):
+                assert float(r["top1_lo"]) <= float(r["top1"]) <= float(r["top1_hi"])
+        # two seeds give a mean and std; a run without meta.json is refused
+        for run in ("M1", "M2"):
+            shutil.copytree(os.path.join(tmp, run, "seed0"), os.path.join(tmp, run, "seed1"))
+        cmd = [sys.executable, "-m", "eval.metrics", "--ids", "M1", "M2", "--seeds", "0", "1",
+               "--results-dir", tmp, "--bootstrap", "0"]
+        subprocess.check_call(cmd)
+        with open(os.path.join(tmp, "metrics", "summary.csv")) as f:
+            assert [r["n_seeds"] for r in csv.DictReader(f)] == ["2", "2"]
+        os.remove(os.path.join(tmp, "M2", "seed1", "meta.json"))
+        assert subprocess.run(cmd, capture_output=True).returncode != 0
     print("all metric tests passed")
 
 
