@@ -1,0 +1,4 @@
+id: M9
+model: resnet50
+seed: 0
+init: results/M9/seed0/pruned_init.pt   # from compress.prune_structured
