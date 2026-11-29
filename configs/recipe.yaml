@@ -30,6 +30,10 @@ fine_tune:                   # [6] used when starting from --init
   epochs: 30
   warmup_epochs: 0
 
+kd:                          # [10] Hinton KD: alpha * T^2 * KL(teacher_T || student_T) + (1 - alpha) * CE
+  temperature: 4
+  alpha: 0.9
+
 checkpoint:
   use: last                  # [1] option 2: the model is the final epoch, no checkpoint selection
   eval_every: 1              # val top-1 / NLL logged each epoch for monitoring

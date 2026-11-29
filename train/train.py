@@ -4,9 +4,11 @@
     python -m train.train --config configs/M1_seed0.yaml
     python -m train.train --model resnet18 --seed 0 --id M2
     python -m train.train --model resnet50 --seed 0 --id my_run --init results/M1/seed0/last.pt
+    python -m train.train --config configs/M3_seed0.yaml      # KD student (teacher in the config)
 
 From scratch it uses recipe.yaml -> from_scratch; with --init it starts from that
-checkpoint and uses recipe.yaml -> fine_tune. Flags override the run config.
+checkpoint and uses recipe.yaml -> fine_tune. --teacher adds Hinton KD (recipe.yaml -> kd).
+Flags override the run config.
 Writes results/<id>/seed<n>/ (see train/checkpoint.py). The model is the final
 epoch; val metrics are logged each epoch for monitoring only. Rerun the same
 command after a cut-off and it resumes.
@@ -30,18 +32,19 @@ from data.datasets import file_sha256, get_datasets, make_loader
 from train.checkpoint import load_checkpoint, save_checkpoint
 from train.models import build_model, count_params
 
-RUN_KEYS = ("id", "model", "seed", "epochs", "lr", "init")
+RUN_KEYS = ("id", "model", "seed", "epochs", "lr", "init", "teacher")
 
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--config", help="run config yaml with any of: id, model, seed, epochs, lr, init")
+    p.add_argument("--config", help="run config yaml with any of: " + ", ".join(RUN_KEYS))
     p.add_argument("--id", help="run name; results go to <results-dir>/<id>/seed<n>")
     p.add_argument("--model", choices=["resnet18", "resnet50"])
     p.add_argument("--seed", type=int)
     p.add_argument("--epochs", type=int, help="override the recipe's epochs (recorded in meta.json)")
     p.add_argument("--lr", type=float, help="override the recipe's learning rate (recorded in meta.json)")
     p.add_argument("--init", help="checkpoint to start from (uses the fine_tune regime)")
+    p.add_argument("--teacher", help="teacher checkpoint: train with Hinton KD (recipe.yaml -> kd)")
     p.add_argument("--out", help="run directory (default <results-dir>/<id>/seed<n>)")
     p.add_argument("--results-dir", default="results", help="e.g. a Google Drive folder")
     p.add_argument("--recipe", default="configs/recipe.yaml")
@@ -64,8 +67,10 @@ def parse_args():
     for k in ("model", "seed"):
         if getattr(args, k) is None:
             p.error(f"--{k} is required (on the command line or in --config)")
-    if args.init and args.init.startswith("results/") and args.results_dir != "results":
-        args.init = os.path.join(args.results_dir, args.init[len("results/"):])
+    for k in ("init", "teacher"):
+        v = getattr(args, k)
+        if v and v.startswith("results/") and args.results_dir != "results":
+            setattr(args, k, os.path.join(args.results_dir, v[len("results/"):]))
     return args
 
 
@@ -167,10 +172,18 @@ def main():
     else:
         model = build_model(args.model).to(device)
 
+    teacher, teacher_sha, kd = None, None, cfg["kd"]
+    if args.teacher:
+        teacher, _ = load_checkpoint(args.teacher, device)
+        teacher.eval().requires_grad_(False)
+        teacher_sha = file_sha256(args.teacher)
+
     # AMP and channels-last only on CUDA. MPS and CPU train in plain FP32.
     channels_last = bool(cfg.get("channels_last")) and device.type == "cuda"
     if channels_last:
         model = model.to(memory_format=torch.channels_last)
+        if teacher is not None:
+            teacher = teacher.to(memory_format=torch.channels_last)
 
     # ---- optimisation ----------------------------------------------------------------------
     o = cfg["optim"]
@@ -217,7 +230,9 @@ def main():
         "run": {k: getattr(args, k) for k in RUN_KEYS},
         "regime": regime_name, "epochs": epochs, "lr": lr, "deviations_from_recipe": deviations,
         "recipe": cfg, "recipe_sha256": file_sha256(args.recipe), "split_sha256": split["sha256"],
-        "init_sha256": init_sha, "git_commit": git_commit(), "torch": torch.__version__,
+        "init_sha256": init_sha, "teacher_sha256": teacher_sha,
+        "kd": kd if teacher is not None else None,
+        "git_commit": git_commit(), "torch": torch.__version__,
         "device": device_label(device), "host": platform.node(),
         "precision": "fp32" if not use_amp else str(amp_dtype).replace("torch.", "amp-"),
         "params_total": count_params(model),
@@ -274,6 +289,13 @@ def main():
             with torch.autocast(device.type, dtype=amp_dtype, enabled=use_amp):
                 logits = model(x).float()
                 loss = F.cross_entropy(logits, y, label_smoothing=o["label_smoothing"])
+                if teacher is not None:
+                    with torch.no_grad():
+                        t_logits = teacher(x).float()
+                    T, a = kd["temperature"], kd["alpha"]
+                    soft = F.kl_div(F.log_softmax(logits / T, 1), F.log_softmax(t_logits / T, 1),
+                                    reduction="batchmean", log_target=True) * T * T
+                    loss = a * soft + (1 - a) * loss
             opt.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             scaler.step(opt)

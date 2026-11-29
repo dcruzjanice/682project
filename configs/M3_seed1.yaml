@@ -1,0 +1,4 @@
+id: M3
+model: resnet18
+seed: 1
+teacher: results/M1/seed0/last.pt   # one teacher for every seed

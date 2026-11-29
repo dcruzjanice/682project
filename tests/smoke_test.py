@@ -122,6 +122,12 @@ def main():
         ft_meta = json.load(open(os.path.join(results, "ft", "seed1", "meta.json")))
         assert ft_meta["regime"] == "fine_tune" and ft_meta["init_sha256"]
 
+        # ---- KD student (M3 config) ----
+        run(["--config", c("M3_seed0.yaml"), "--teacher", os.path.join(m1, "last.pt")] + common)
+        kd_meta = json.load(open(os.path.join(results, "M3", "seed0", "meta.json")))
+        assert kd_meta["teacher_sha256"] and kd_meta["kd"] == {"temperature": 4, "alpha": 0.9}
+        print("ok, KD run (teacher hash and kd settings in meta.json)")
+
         # ---- resume: cut off after epoch 1, restart, compare with an uninterrupted run ----
         two = [x if x != "1" else "2" for x in common]
         run(["--model", "resnet18", "--seed", "3", "--id", "full"] + two)
@@ -153,7 +159,7 @@ def main():
             assert e.code == 0, "check_runs flagged a healthy smoke run"
 
         print(f"\nSMOKE TEST PASSED: split, augmentation, M1/M2 training, run-folder outputs, fine-tune, resume, "
-              f"timing plan, curve check (M1 {dense / 1e6:.2f}M params)")
+              f"timing plan, curve check, KD (M1 {dense / 1e6:.2f}M params)")
     finally:
         shutil.rmtree(tmp)
 
