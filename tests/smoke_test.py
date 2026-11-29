@@ -122,14 +122,32 @@ def main():
         ft_meta = json.load(open(os.path.join(results, "ft", "seed1", "meta.json")))
         assert ft_meta["regime"] == "fine_tune" and ft_meta["init_sha256"]
 
-        # ---- KD student (M3 config) ----
+        # ---- KD student (M3 config) and one-shot pruning with fixed masks (M6 config) ----
+        m2_last = os.path.join(results, "M2", "seed0", "last.pt")
         run(["--config", c("M3_seed0.yaml"), "--teacher", os.path.join(m1, "last.pt")] + common)
         kd_meta = json.load(open(os.path.join(results, "M3", "seed0", "meta.json")))
         assert kd_meta["teacher_sha256"] and kd_meta["kd"] == {"temperature": 4, "alpha": 0.9}
-        print("ok, KD run (teacher hash and kd settings in meta.json)")
+        two = [x if x != "1" else "2" for x in common]
+        prune_run = lambda rid, extra=(): run(["--model", "resnet18", "--seed", "0", "--id", rid, "--init", m2_last,
+                                               "--prune-sparsity", "0.7"] + list(extra) + two)
+        prune_run("p_full")
+        prune_run("p_cut", ["--stop-after-epoch", "1"])
+        prune_run("p_cut")
+        sp, ck_p = load_checkpoint(os.path.join(results, "p_full", "seed0", "last.pt"))
+        assert not any(k.endswith(("_orig", "_mask")) for k in ck_p["state_dict"]), "masks must be folded in"
+        w = [m.weight for m in sp.modules() if isinstance(m, (torch.nn.Conv2d, torch.nn.Linear))]
+        pruned_w = w[1:-1]   # conv1 and fc are excluded
+        frac = sum((x == 0).sum().item() for x in pruned_w) / sum(x.numel() for x in pruned_w)
+        assert abs(frac - 0.7) < 0.01, f"sparsity after fine-tune is {frac:.3f}, expected 0.7 (masks not fixed?)"
+        assert (w[0] != 0).all() and (w[-1] != 0).all(), "conv1 and fc must stay dense"
+        sc = load_checkpoint(os.path.join(results, "p_cut", "seed0", "last.pt"))[1]["state_dict"]
+        diff_p = max((ck_p["state_dict"][k].float() - sc[k].float()).abs().max().item() for k in sc)
+        assert diff_p < 1e-5, f"resumed pruned run differs by {diff_p}"
+        p_meta = json.load(open(os.path.join(results, "p_full", "seed0", "meta.json")))
+        assert p_meta["pruning"]["target"] == 0.7 and p_meta["regime"] == "fine_tune"
+        print(f"ok, KD run and pruned fine-tune (sparsity {frac:.3f}, resume diff {diff_p:.1e})")
 
         # ---- resume: cut off after epoch 1, restart, compare with an uninterrupted run ----
-        two = [x if x != "1" else "2" for x in common]
         run(["--model", "resnet18", "--seed", "3", "--id", "full"] + two)
         run(["--model", "resnet18", "--seed", "3", "--id", "cut",
              "--stop-after-epoch", "1"] + two)
@@ -159,7 +177,7 @@ def main():
             assert e.code == 0, "check_runs flagged a healthy smoke run"
 
         print(f"\nSMOKE TEST PASSED: split, augmentation, M1/M2 training, run-folder outputs, fine-tune, resume, "
-              f"timing plan, curve check, KD (M1 {dense / 1e6:.2f}M params)")
+              f"timing plan, curve check, KD, pruning (M1 {dense / 1e6:.2f}M params)")
     finally:
         shutil.rmtree(tmp)
 

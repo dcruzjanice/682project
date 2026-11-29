@@ -34,6 +34,9 @@ kd:                          # [10] Hinton KD: alpha * T^2 * KL(teacher_T || stu
   temperature: 4
   alpha: 0.9
 
+unstructured:                # [11] one-shot global magnitude pruning of conv + linear weights, masks fixed
+  exclude: [conv1, fc]       # stem conv and final classifier stay dense
+
 checkpoint:
   use: last                  # [1] option 2: the model is the final epoch, no checkpoint selection
   eval_every: 1              # val top-1 / NLL logged each epoch for monitoring

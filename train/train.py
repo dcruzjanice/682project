@@ -5,10 +5,12 @@
     python -m train.train --model resnet18 --seed 0 --id M2
     python -m train.train --model resnet50 --seed 0 --id my_run --init results/M1/seed0/last.pt
     python -m train.train --config configs/M3_seed0.yaml      # KD student (teacher in the config)
+    python -m train.train --config configs/M5_seed0.yaml      # M1 pruned 50%, then fine-tuned
 
 From scratch it uses recipe.yaml -> from_scratch; with --init it starts from that
 checkpoint and uses recipe.yaml -> fine_tune. --teacher adds Hinton KD (recipe.yaml -> kd).
-Flags override the run config.
+--prune-sparsity prunes the --init model once (recipe.yaml -> unstructured) and keeps the
+masks fixed while fine-tuning. Flags override the run config.
 Writes results/<id>/seed<n>/ (see train/checkpoint.py). The model is the final
 epoch; val metrics are logged each epoch for monitoring only. Rerun the same
 command after a cut-off and it resumes.
@@ -26,13 +28,14 @@ import time
 import numpy as np
 import torch
 import torch.nn.functional as F
+import torch.nn.utils.prune as prune
 import yaml
 
 from data.datasets import file_sha256, get_datasets, make_loader
 from train.checkpoint import load_checkpoint, save_checkpoint
 from train.models import build_model, count_params
 
-RUN_KEYS = ("id", "model", "seed", "epochs", "lr", "init", "teacher")
+RUN_KEYS = ("id", "model", "seed", "epochs", "lr", "init", "teacher", "prune_sparsity")
 
 
 def parse_args():
@@ -45,6 +48,8 @@ def parse_args():
     p.add_argument("--lr", type=float, help="override the recipe's learning rate (recorded in meta.json)")
     p.add_argument("--init", help="checkpoint to start from (uses the fine_tune regime)")
     p.add_argument("--teacher", help="teacher checkpoint: train with Hinton KD (recipe.yaml -> kd)")
+    p.add_argument("--prune-sparsity", type=float,
+                   help="one-shot global magnitude pruning of the --init model, e.g. 0.5; masks stay fixed")
     p.add_argument("--out", help="run directory (default <results-dir>/<id>/seed<n>)")
     p.add_argument("--results-dir", default="results", help="e.g. a Google Drive folder")
     p.add_argument("--recipe", default="configs/recipe.yaml")
@@ -67,11 +72,28 @@ def parse_args():
     for k in ("model", "seed"):
         if getattr(args, k) is None:
             p.error(f"--{k} is required (on the command line or in --config)")
+    if args.prune_sparsity is not None and not args.init:
+        p.error("--prune-sparsity needs --init (the trained model to prune)")
     for k in ("init", "teacher"):
         v = getattr(args, k)
         if v and v.startswith("results/") and args.results_dir != "results":
             setattr(args, k, os.path.join(args.results_dir, v[len("results/"):]))
     return args
+
+
+def prunable(model, exclude):
+    """(module, "weight") for every conv and linear layer except those named in exclude."""
+    return [(m, "weight") for name, m in model.named_modules()
+            if isinstance(m, (torch.nn.Conv2d, torch.nn.Linear)) and name not in exclude]
+
+
+def unpruned_copy(model):
+    """Copy with the pruning masks folded into the weights, so it saves in the shared format."""
+    m = copy.deepcopy(model)
+    for mod in m.modules():
+        if prune.is_pruned(mod) and hasattr(mod, "weight_mask"):
+            prune.remove(mod, "weight")
+    return m
 
 
 def pick_device(name: str) -> torch.device:
@@ -172,6 +194,17 @@ def main():
     else:
         model = build_model(args.model).to(device)
 
+    pruned = None
+    if args.prune_sparsity is not None:
+        # One-shot global magnitude pruning; the masks are fixed and re-applied on every forward.
+        targets = prunable(model, cfg["unstructured"]["exclude"])
+        prune.global_unstructured(targets, pruning_method=prune.L1Unstructured, amount=args.prune_sparsity)
+        n = sum(m.weight_mask.numel() for m, _ in targets)
+        pruned = {"target": args.prune_sparsity, "layers": len(targets), "weights": n,
+                  "zeros": int(sum((m.weight_mask == 0).sum().item() for m, _ in targets)),
+                  "exclude": cfg["unstructured"]["exclude"], "scope": "global", "schedule": "one-shot"}
+        print(f"pruned {pruned['zeros'] / n:.1%} of {n:,} weights in {len(targets)} layers")
+
     teacher, teacher_sha, kd = None, None, cfg["kd"]
     if args.teacher:
         teacher, _ = load_checkpoint(args.teacher, device)
@@ -205,7 +238,7 @@ def main():
 
     def save(path, **extra):
         tmp = path + ".tmp"
-        save_checkpoint(tmp, copy.deepcopy(model), args.model, full_model=full_model, **extra)
+        save_checkpoint(tmp, unpruned_copy(model), args.model, full_model=full_model, **extra)
         os.replace(tmp, path)   # atomic: a cut-off session never leaves a half-written file
 
     resume_path = os.path.join(out, "resume.pt")
@@ -231,7 +264,7 @@ def main():
         "regime": regime_name, "epochs": epochs, "lr": lr, "deviations_from_recipe": deviations,
         "recipe": cfg, "recipe_sha256": file_sha256(args.recipe), "split_sha256": split["sha256"],
         "init_sha256": init_sha, "teacher_sha256": teacher_sha,
-        "kd": kd if teacher is not None else None,
+        "kd": kd if teacher is not None else None, "pruning": pruned,
         "git_commit": git_commit(), "torch": torch.__version__,
         "device": device_label(device), "host": platform.node(),
         "precision": "fp32" if not use_amp else str(amp_dtype).replace("torch.", "amp-"),

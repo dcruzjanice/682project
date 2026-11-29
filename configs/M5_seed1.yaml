@@ -1,0 +1,5 @@
+id: M5
+model: resnet50
+seed: 1
+init: results/M1/seed1/last.pt
+prune_sparsity: 0.5
