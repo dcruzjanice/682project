@@ -1,0 +1,4 @@
+id: M10_50
+model: resnet18
+seed: 2
+init: results/M10_50/seed2/pruned_init.pt   # M3 pruned (compress.prune_structured for seed 0, prune_to_widths otherwise)

@@ -1,0 +1,5 @@
+id: M11_50
+model: resnet18
+seed: 2
+init: results/M11_50/seed2/pruned_init.pt   # M2 pruned to the M10_50 seed 0 widths
+teacher: results/M1/seed0/last.pt   # one teacher for every seed

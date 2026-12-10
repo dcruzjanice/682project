@@ -1,0 +1,4 @@
+id: M11_ce
+model: resnet18
+seed: 1
+init: results/M11/seed1/pruned_init.pt   # the same pruned M2 as M11; cross-entropy only
