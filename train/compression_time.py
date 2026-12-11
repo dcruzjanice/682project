@@ -36,6 +36,7 @@ MODELS = (
     ModelSpec("M1", "ResNet-50, 200 ep", "meta"),
     ModelSpec("M2", "ResNet-18, 200 ep", "meta"),
     ModelSpec("M3", "KD ResNet-18, 200 ep", "meta"),
+    ModelSpec("M3_dkd", "DKD ResNet-18, 200 ep", "meta"),
     ModelSpec("M4", "INT8 PTQ of M1", "hand", "M1"),
     ModelSpec("M5", "unstr. 50% + 30 ep", "meta"),
     ModelSpec("M6", "unstr. 70% + 30 ep", "meta"),

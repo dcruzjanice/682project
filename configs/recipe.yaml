@@ -34,6 +34,13 @@ kd:                          # [10] Hinton KD: alpha * T^2 * KL(teacher_T || stu
   temperature: 4
   alpha: 0.9
 
+dkd:                         # Decoupled KD (Zhao et al. 2022), the extra DKD row only (--kd-loss dkd):
+  temperature: 4             # ce_weight * CE + ramp * (alpha * TCKD + beta * NCKD), T^2-scaled;
+  alpha: 1.0                 # paper's values for its ResNet-50-teacher pair, fixed, not tuned;
+  beta: 8.0                  # ramp goes linearly 0 -> 1 over warmup_epochs
+  ce_weight: 1.0
+  warmup_epochs: 20
+
 unstructured:                # [11] one-shot global magnitude pruning of conv + linear weights, masks fixed
   exclude: [conv1, fc]       # stem conv and final classifier stay dense
 

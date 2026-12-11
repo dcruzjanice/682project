@@ -1,0 +1,5 @@
+id: M3_dkd
+model: resnet18
+seed: 0
+teacher: results/M1/seed0/last.pt   # same teacher as M3
+kd_loss: dkd

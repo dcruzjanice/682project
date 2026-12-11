@@ -8,7 +8,8 @@
     python -m train.train --config configs/M5_seed0.yaml      # M1 pruned 50%, then fine-tuned
 
 From scratch it uses recipe.yaml -> from_scratch; with --init it starts from that
-checkpoint and uses recipe.yaml -> fine_tune. --teacher adds Hinton KD (recipe.yaml -> kd).
+checkpoint and uses recipe.yaml -> fine_tune. --teacher adds Hinton KD (recipe.yaml -> kd);
+with --kd-loss dkd it uses Decoupled KD instead (recipe.yaml -> dkd).
 --prune-sparsity prunes the --init model once (recipe.yaml -> unstructured) and keeps the
 masks fixed while fine-tuning. Flags override the run config.
 Writes results/<id>/seed<n>/ (see train/checkpoint.py). The model is the final
@@ -33,9 +34,10 @@ import yaml
 
 from data.datasets import file_sha256, get_datasets, make_loader
 from train.checkpoint import load_checkpoint, save_checkpoint
+from train.kd_losses import dkd, hinton_kd
 from train.models import build_model, count_params
 
-RUN_KEYS = ("id", "model", "seed", "epochs", "lr", "init", "teacher", "prune_sparsity")
+RUN_KEYS = ("id", "model", "seed", "epochs", "lr", "init", "teacher", "prune_sparsity", "kd_loss")
 
 
 def parse_args():
@@ -48,6 +50,8 @@ def parse_args():
     p.add_argument("--lr", type=float, help="override the recipe's learning rate (recorded in meta.json)")
     p.add_argument("--init", help="checkpoint to start from (uses the fine_tune regime)")
     p.add_argument("--teacher", help="teacher checkpoint: train with Hinton KD (recipe.yaml -> kd)")
+    p.add_argument("--kd-loss", choices=["hinton", "dkd"],
+                   help="distillation loss with --teacher (default hinton; dkd = recipe.yaml -> dkd)")
     p.add_argument("--prune-sparsity", type=float,
                    help="one-shot global magnitude pruning of the --init model, e.g. 0.5; masks stay fixed")
     p.add_argument("--out", help="run directory (default <results-dir>/<id>/seed<n>)")
@@ -74,6 +78,10 @@ def parse_args():
             p.error(f"--{k} is required (on the command line or in --config)")
     if args.prune_sparsity is not None and not args.init:
         p.error("--prune-sparsity needs --init (the trained model to prune)")
+    if args.kd_loss == "hinton":
+        args.kd_loss = None   # the default; stored as None like every run before --kd-loss existed
+    if args.kd_loss == "dkd" and not args.teacher:
+        p.error("--kd-loss dkd needs --teacher")
     for k in ("init", "teacher"):
         v = getattr(args, k)
         if v and v.startswith("results/") and args.results_dir != "results":
@@ -205,7 +213,9 @@ def main():
                   "exclude": cfg["unstructured"]["exclude"], "scope": "global", "schedule": "one-shot"}
         print(f"pruned {pruned['zeros'] / n:.1%} of {n:,} weights in {len(targets)} layers")
 
-    teacher, teacher_sha, kd = None, None, cfg["kd"]
+    teacher, teacher_sha = None, None
+    use_dkd = args.kd_loss == "dkd"
+    kd = dict(cfg["dkd"], loss="dkd") if use_dkd else cfg["kd"]
     if args.teacher:
         teacher, _ = load_checkpoint(args.teacher, device)
         teacher.eval().requires_grad_(False)
@@ -325,10 +335,13 @@ def main():
                 if teacher is not None:
                     with torch.no_grad():
                         t_logits = teacher(x).float()
-                    T, a = kd["temperature"], kd["alpha"]
-                    soft = F.kl_div(F.log_softmax(logits / T, 1), F.log_softmax(t_logits / T, 1),
-                                    reduction="batchmean", log_target=True) * T * T
-                    loss = a * soft + (1 - a) * loss
+                    if use_dkd:   # CE + linear warm-up of the DKD term over the first epochs
+                        ramp = min(1.0, (epoch + 1) / max(1, kd["warmup_epochs"]))
+                        soft, _, _ = dkd(logits, t_logits, y, kd["temperature"], kd["alpha"], kd["beta"])
+                        loss = kd["ce_weight"] * loss + ramp * soft
+                    else:
+                        T, a = kd["temperature"], kd["alpha"]
+                        loss = a * hinton_kd(logits, t_logits, T) + (1 - a) * loss
             opt.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             scaler.step(opt)
