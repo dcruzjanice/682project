@@ -24,7 +24,16 @@ from torch.utils.flop_counter import FlopCounterMode
 
 from train.checkpoint import load_checkpoint
 
-STATS_FROM = {"M4": "M1", "M12": "M2"}       # INT8 models take counts from their float source
+STATS_FROM = {"M4": "M1", "M12": "M2"}
+
+
+def stats_source(mid):
+    """INT8 models take params and FLOPs from their float source."""
+    if mid in STATS_FROM:
+        return STATS_FROM[mid]
+    return mid[:-5] if mid.endswith("_int8") else mid
+
+       # INT8 models take counts from their float source
 COLUMNS = ["id", "seed", "runtime", "threads", "median_ms", "p95_ms",
            "file_size_mb", "params", "nonzero_params", "flops"]
 
@@ -124,12 +133,12 @@ def main():
             onnx_path = os.path.join(folder, "model.onnx")
             if not os.path.exists(onnx_path):
                 raise FileNotFoundError(f"{onnx_path} missing: export or quantize it first")
-            src = STATS_FROM.get(mid, mid)
+            src = stats_source(mid)
             model, _ = load_checkpoint(os.path.join(args.results_dir, src, f"seed{seed}", "last.pt"))
             params, nonzero, flops = model_stats(model)
             size_mb = os.path.getsize(onnx_path) / 1e6
             for runtime in args.runtimes:
-                if runtime == "pytorch" and mid in STATS_FROM:
+                if runtime == "pytorch" and stats_source(mid) != mid:
                     continue                                  # INT8 models run in ONNX Runtime only
                 for threads in args.threads:
                     if runtime == "onnxruntime":
