@@ -9,7 +9,10 @@ results/<id>/seed<k>/: model.onnx (INT8), val/test logits and labels (.npy), qua
 import argparse
 import json
 import os
+import platform
 import shutil
+import subprocess
+import time
 
 import numpy as np
 import onnxruntime as ort
@@ -25,6 +28,13 @@ from data.datasets import build_transforms, file_sha256, get_datasets
 
 METHODS = {"minmax": CalibrationMethod.MinMax, "entropy": CalibrationMethod.Entropy,
            "percentile": CalibrationMethod.Percentile}
+
+
+def cpu_name():
+    try:
+        return subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string"], text=True).strip()
+    except Exception:
+        return platform.processor() or platform.machine()
 
 
 class CalibReader(CalibrationDataReader):
@@ -80,6 +90,7 @@ def main():
         os.makedirs(out_dir, exist_ok=True)
         out = os.path.join(out_dir, "model.onnx")
         prep = os.path.join(out_dir, "model_prep.onnx")
+        t0 = time.perf_counter()
         try:
             from onnxruntime.quantization.shape_inference import quant_pre_process
             quant_pre_process(src, prep)
@@ -90,6 +101,7 @@ def main():
                         quant_format=QuantFormat.QDQ, per_channel=True,
                         activation_type=QuantType.QUInt8, weight_type=QuantType.QInt8,
                         calibrate_method=METHODS[args.method])
+        quant_seconds = time.perf_counter() - t0
         os.remove(prep)
 
         acc = {}
@@ -100,11 +112,13 @@ def main():
             acc[split] = float((logits.argmax(1) == labels).mean())
         meta = {"id": args.id, "src": args.src, "seed": seed, "method": args.method,
                 "calib_sha256": calib["sha256"], "src_onnx_sha256": file_sha256(src),
-                "onnxruntime": ort.__version__, "val_top1": acc["val"], "test_top1": acc["test"]}
+                "onnxruntime": ort.__version__, "quant_seconds": round(quant_seconds, 2),
+                "machine": cpu_name(), "val_top1": acc["val"], "test_top1": acc["test"]}
         with open(os.path.join(out_dir, "quant_meta.json"), "w") as f:
             json.dump(meta, f, indent=2)
         print(f"{args.id} seed{seed}: {os.path.getsize(out) / 1e6:.1f} MB, "
-              f"val top-1 {acc['val'] * 100:.2f}%, test top-1 {acc['test'] * 100:.2f}%")
+              f"val top-1 {acc['val'] * 100:.2f}%, test top-1 {acc['test'] * 100:.2f}%, "
+              f"calibration+quantization {quant_seconds:.1f} s")
 
 
 if __name__ == "__main__":
