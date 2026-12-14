@@ -1,0 +1,4 @@
+id: M1_ft
+model: resnet50
+seed: 0
+init: results/M1/seed0/last.pt
